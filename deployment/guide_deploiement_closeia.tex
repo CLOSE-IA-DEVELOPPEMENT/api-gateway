@@ -1,0 +1,668 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{fancyhdr}
+\usepackage{microtype}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black,
+  pdftitle={Guide de déploiement complet de CloseIA},
+  pdfauthor={Projet CloseIA}
+}
+
+\definecolor{codebackground}{RGB}{246,247,249}
+\definecolor{codeblue}{RGB}{30,70,130}
+\definecolor{codegreen}{RGB}{30,110,70}
+
+\lstdefinestyle{terminal}{
+  backgroundcolor=\color{codebackground},
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  frame=single,
+  rulecolor=\color{black!20},
+  xleftmargin=0.25cm,
+  xrightmargin=0.25cm,
+  aboveskip=0.7em,
+  belowskip=0.7em
+}
+\lstset{style=terminal}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{CloseIA -- déploiement VPS}
+\rhead{Ubuntu 24.04}
+\cfoot{\thepage}
+\setlength{\headheight}{14pt}
+
+\setlist[itemize]{itemsep=0.25em,topsep=0.35em}
+\setlist[enumerate]{itemsep=0.35em,topsep=0.4em}
+\renewcommand{\arraystretch}{1.2}
+
+\newcommand{\chemin}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\checkitem}{\item[$\square$]}
+
+\title{\textbf{Guide complet de déploiement de CloseIA}\\
+\large Procédure pas à pas : du poste de développement au VPS}
+\author{Projet CloseIA}
+\date{28 décembre 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Objectif et architecture finale}
+
+Ce guide accompagne le déploiement de CloseIA sur le VPS Ubuntu 24.04 fourni, jusqu'à la vérification du site web, de l'API, du RAG et de l'application mobile.
+
+\subsection{Ressources prévues}
+
+\begin{itemize}
+  \item VPS : 4 vCPU, 8 Go de RAM et 150 Go NVMe.
+  \item Adresse IPv4 communiquée : \texttt{31.207.36.108}.
+  \item Domaine : \url{https://closeia.online}.
+  \item Base PostgreSQL et stockage d'objets S3 : services gérés externes déjà utilisés par les projets.
+\end{itemize}
+
+\subsection{Chemin d'une requête}
+
+\begin{center}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth} >{\raggedright\arraybackslash}p{0.65\linewidth}}
+\toprule
+Entrée & Composant et rôle\\
+\midrule
+Ports publics 80/443 & Caddy reçoit le trafic web et obtient automatiquement les certificats TLS.\\
+Site web & Nginx sert l'application Angular et transmet \texttt{/api/} à la gateway.\\
+API & Spring Cloud Gateway utilise Eureka pour découvrir le backend NestJS et RAG.\\
+Services privés & Backend, RAG et Eureka communiquent sur le réseau Docker; leurs ports ne sont pas publiés sur Internet.\\
+Données & PostgreSQL/pgvector et stockage S3 restent chez leurs fournisseurs gérés.\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Règle de sécurité.}
+Seuls les ports TCP 80 et 443 de Caddy sont publiés par Docker. Ne publiez pas directement les ports 3000, 8000, 8080 ou 8761. Le port UDP 443 est aussi mappé pour HTTP/3; son ouverture dans le pare-feu est facultative, mais nécessaire pour bénéficier de HTTP/3.
+
+\section{Avant de commencer}
+
+\subsection{Éléments nécessaires}
+
+Préparez :
+\begin{itemize}
+  \item l'accès SSH au VPS avec un compte disposant de \texttt{sudo};
+  \item l'accès en écriture aux cinq dépôts GitHub depuis le poste de développement;
+  \item l'accès en lecture aux dépôts depuis le VPS;
+  \item les identifiants de connexion à PostgreSQL et au stockage S3;
+  \item les identifiants Google OAuth et une clé Google AI Studio si le RAG utilise Google;
+  \item l'accès à la zone DNS du domaine.
+\end{itemize}
+
+Ne collez jamais de mot de passe, clé privée SSH, jeton GitHub, clé Google, secret JWT ou secret S3 dans une conversation, dans Git ou dans une commande partagée. Les secrets applicatifs seront saisis dans un fichier local au VPS, protégé par des permissions strictes.
+
+\subsection{Branches de déploiement}
+
+Une branche locale \texttt{feature/hostinger-deployment} a été préparée dans chacun de ces dépôts :
+
+\begin{enumerate}
+  \item \texttt{api-gateway};
+  \item \texttt{closeia-backend};
+  \item \texttt{closeia-frontend};
+  \item \texttt{close-ia-rag};
+  \item \texttt{eureka-server}.
+\end{enumerate}
+
+Les clones du VPS doivent utiliser cette branche afin que les Dockerfiles et les sources applicatives soient cohérents. Depuis le répertoire qui contient les cinq dépôts sur votre poste, poussez les branches :
+
+\begin{lstlisting}[language=bash]
+git -C api-gateway push -u origin feature/hostinger-deployment
+git -C closeia-backend push -u origin feature/hostinger-deployment
+git -C closeia-frontend push -u origin feature/hostinger-deployment
+git -C close-ia-rag push -u origin feature/hostinger-deployment
+git -C eureka-server push -u origin feature/hostinger-deployment
+\end{lstlisting}
+
+Chaque commande doit se terminer sans erreur. Vérifiez dans GitHub que la branche existe dans chacun des cinq dépôts. Si une branche n'a pas été poussée, ne passez pas au clonage VPS.
+
+\section{Étape 1 -- Se connecter au VPS}
+
+Depuis un terminal du poste de développement, remplacez \texttt{UTILISATEUR} par le nom du compte communiqué par le fournisseur :
+
+\begin{lstlisting}[language=bash]
+ssh UTILISATEUR@31.207.36.108
+\end{lstlisting}
+
+À la première connexion, vérifiez l'empreinte de l'hôte par un canal fiable avant d'accepter la clé SSH. Une fois connecté :
+
+\begin{lstlisting}[language=bash]
+whoami
+hostname
+lsb_release -a
+free -h
+df -h /
+\end{lstlisting}
+
+Confirmez qu'il s'agit bien d'Ubuntu 24.04, que le compte est le bon et qu'il reste suffisamment d'espace disque. Gardez cette session SSH ouverte pendant la configuration.
+
+\section{Étape 2 -- Mettre Ubuntu à jour et installer Docker}
+
+\subsection{Mise à jour système}
+
+\begin{lstlisting}[language=bash]
+sudo apt-get update
+sudo apt-get upgrade -y
+sudo apt-get install -y ca-certificates curl git
+\end{lstlisting}
+
+Si une mise à jour du noyau le demande, redémarrez avant d'installer les applications, puis reconnectez-vous en SSH.
+
+\subsection{Installation officielle Docker Engine et Compose}
+
+Les commandes ci-dessous ajoutent le dépôt APT officiel Docker pour Ubuntu 24.04 (\texttt{noble}) :
+
+\begin{lstlisting}[language=bash]
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+  -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io \
+  docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+sudo docker version
+sudo docker compose version
+\end{lstlisting}
+
+Le groupe Linux \texttt{docker} permet généralement d'obtenir des privilèges équivalents à root. Pour limiter les privilèges, utilisez \texttt{sudo docker compose} si votre compte n'a pas déjà l'accès Docker; n'ajoutez pas automatiquement ce compte au groupe.
+
+\subsection{Vérifier qu'aucun autre proxy n'occupe les ports}
+
+La pile utilise 80 et 443. Vérifiez qu'un autre serveur web ou une installation Dokploy ne les utilise pas déjà :
+
+\begin{lstlisting}[language=bash]
+sudo ss -lntup | grep -E ':(80|443)[[:space:]]'
+\end{lstlisting}
+
+Si un service écoute déjà sur ces ports, arrêtez-vous et identifiez-le avant de poursuivre. Ne désactivez pas un proxy existant sans savoir quel site ou quelle application en dépend. Il ne faut qu'un seul reverse proxy public.
+
+\section{Étape 3 -- Configurer le pare-feu}
+
+Dans le pare-feu réseau du fournisseur, autorisez :
+
+\begin{itemize}
+  \item TCP 22 pour SSH;
+  \item TCP 80 et 443 pour HTTP et HTTPS;
+  \item UDP 443 facultatif pour HTTP/3.
+\end{itemize}
+
+Si UFW est utilisé sur Ubuntu, confirmez d'abord que le port SSH autorisé correspond au port réel de votre serveur. Pour un SSH standard sur le port 22 :
+
+\begin{lstlisting}[language=bash]
+sudo ufw allow OpenSSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 443/udp
+sudo ufw status
+\end{lstlisting}
+
+N'activez UFW qu'après avoir confirmé que la règle SSH est présente; sinon vous pourriez perdre l'accès à distance :
+
+\begin{lstlisting}[language=bash]
+sudo ufw enable
+sudo ufw status verbose
+\end{lstlisting}
+
+Les ports 3000, 8000, 8080 et 8761 ne doivent pas être ouverts dans le pare-feu fournisseur ni dans UFW.
+
+\section{Étape 4 -- Préparer l'accès GitHub et cloner les dépôts}
+
+Les dépôts étant privés ou protégés, le VPS doit avoir un accès GitHub autorisé. Configurez une clé SSH de déploiement en lecture seule ou un compte machine autorisé. Ne copiez pas une clé privée dans un dépôt. Vérifiez les empreintes des clés d'hôte GitHub selon la documentation officielle avant d'accepter l'hôte la première fois.
+
+Créez le répertoire de travail :
+
+\begin{lstlisting}[language=bash]
+sudo mkdir -p /opt/closeia
+sudo chown "$USER":"$USER" /opt/closeia
+cd /opt/closeia
+\end{lstlisting}
+
+Clonez chaque dépôt sur la branche préparée :
+
+\begin{lstlisting}[language=bash]
+git clone --branch feature/hostinger-deployment git@github.com:CLOSE-IA-DEVELOPPEMENT/api-gateway.git
+git clone --branch feature/hostinger-deployment git@github.com:CLOSE-IA-DEVELOPPEMENT/closeia-backend.git
+git clone --branch feature/hostinger-deployment git@github.com:CLOSE-IA-DEVELOPPEMENT/closeia-frontend.git
+git clone --branch feature/hostinger-deployment git@github.com:CLOSE-IA-DEVELOPPEMENT/close-ia-rag.git
+git clone --branch feature/hostinger-deployment git@github.com:CLOSE-IA-DEVELOPPEMENT/eureka-server.git
+\end{lstlisting}
+
+Vérifiez la disposition exacte :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia
+for repo in api-gateway closeia-backend closeia-frontend close-ia-rag eureka-server; do
+  printf '%s: ' "$repo"
+  git -C "$repo" branch --show-current
+done
+ls -la api-gateway/deployment
+\end{lstlisting}
+
+Chaque dépôt doit afficher \texttt{feature/hostinger-deployment}. La commande Compose utilise les chemins relatifs entre ces répertoires; ne les renommez pas et ne les déplacez pas.
+
+\section{Étape 5 -- Pointer le domaine vers le VPS}
+
+Dans la zone DNS LWS du domaine, créez ou modifiez :
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Nom & Type & Valeur\\
+\midrule
+\texttt{@} & A & \texttt{31.207.36.108}\\
+\texttt{www} & A & \texttt{31.207.36.108}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Ne supprimez pas les enregistrements MX, SPF, DKIM ou DMARC de la messagerie. Supprimez un enregistrement AAAA seulement si aucune adresse IPv6 n'est configurée sur le VPS; un AAAA incorrect peut envoyer une partie des visiteurs vers le mauvais serveur.
+
+Attendez la propagation DNS, puis vérifiez depuis le VPS :
+
+\begin{lstlisting}[language=bash]
+getent ahostsv4 closeia.online
+getent ahostsv4 www.closeia.online
+\end{lstlisting}
+
+Les deux noms doivent retourner l'adresse IPv4 du VPS. Si ce n'est pas le cas, attendez la durée TTL indiquée par le fournisseur DNS et revérifiez. N'essayez pas encore d'obtenir TLS tant que le DNS n'est pas correct.
+
+\section{Étape 6 -- Préparer les services gérés}
+
+\subsection{PostgreSQL/Neon}
+
+\begin{enumerate}
+  \item Repérez le projet et la base PostgreSQL utilisés par les environnements CloseIA. N'en créez pas une seconde par erreur.
+  \item Vérifiez que le VPS est autorisé dans la règle réseau/allowlist du fournisseur. Si le fournisseur demande une adresse source, utilisez l'adresse publique sortante du VPS.
+  \item Récupérez l'URL de connexion PostgreSQL avec TLS, généralement sous la forme \texttt{postgresql://...?...sslmode=require}.
+  \item Prenez ou vérifiez une sauvegarde avant toute migration de production.
+  \item Le backend et le service RAG utilisent la même variable \texttt{DATABASE\_URL}. La base doit prendre en charge pgvector pour RAG.
+\end{enumerate}
+
+Une URL incorrecte, un mot de passe périmé, une règle IP manquante ou l'absence de TLS empêchera le backend de devenir sain.
+
+\subsection{Schéma RAG et extension pgvector}
+
+Dans le client SQL sécurisé du fournisseur de base, exécutez une seule fois le script versionné :
+
+\begin{center}
+\chemin{/opt/closeia/close-ia-rag/migrations/001_rag_pgvector.sql}
+\end{center}
+
+Confirmez que le script s'est exécuté sans erreur et que les objets pgvector attendus existent avant d'envoyer des documents au RAG. Ne lancez pas aveuglément un script de migration sur une base différente ou vide si la base de production contient déjà les données utiles.
+
+\subsection{Stockage objet S3}
+
+À partir du tableau de bord du stockage objet existant, récupérez l'endpoint S3, la région, le nom du bucket, l'identifiant d'accès et le secret. Vérifiez que le bucket existe et que les identifiants permettent les opérations nécessaires de lecture et d'écriture. Ces valeurs ne doivent être stockées que dans le fichier \texttt{.env} du VPS.
+
+\subsection{Google OAuth et Google AI}
+
+Dans Google Cloud Console :
+
+\begin{itemize}
+  \item pour le client OAuth web, ajoutez \url{https://closeia.online} aux origines JavaScript autorisées;
+  \item gardez le client ID web valide utilisé par l'application et configurez le secret client côté backend si le flux le demande;
+  \item pour Android, vérifiez l'identifiant d'application et le client OAuth Android ainsi que l'empreinte de signature correspondant au profil EAS utilisé;
+  \item dans Google AI Studio, vérifiez que la clé a accès au modèle choisi, au modèle d'embeddings et au quota nécessaire.
+\end{itemize}
+
+Le code RAG doit recevoir un nom de modèle réellement disponible dans le compte Google. Ne copiez pas un nom supposé. Si la génération renvoie \texttt{503 UNAVAILABLE}, vérifiez le quota et utilisez un autre modèle autorisé par le compte.
+
+\section{Étape 7 -- Créer les secrets et configurer l'environnement}
+
+\subsection{Créer le fichier sans l'ajouter à Git}
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/api-gateway/deployment
+cp .env.example .env
+chmod 600 .env
+openssl rand -hex 32
+openssl rand -hex 32
+nano .env
+\end{lstlisting}
+
+Les deux commandes \texttt{openssl} produisent des secrets distincts. Utilisez l'une pour \texttt{JWT\_SECRET} et l'autre pour \texttt{RAG\_API\_KEY}. La même valeur de \texttt{RAG\_API\_KEY} est transmise au backend et à RAG par Compose.
+
+Remplacez chaque valeur d'exemple dans \texttt{.env}. Gardez les apostrophes simples autour des valeurs : elles sont importantes si un secret contient \texttt{\$}, \texttt{\#} ou des espaces. Ne collez jamais le contenu du fichier dans GitHub. Le dépôt ignore le fichier \texttt{.env}.
+
+\subsection{Valeurs à renseigner}
+
+\begin{center}
+\begin{tabular}{>{\ttfamily}p{0.36\linewidth} >{\raggedright\arraybackslash}p{0.53\linewidth}}
+\toprule
+\normalfont Variable & Valeur à obtenir\\
+\midrule
+DATABASE\_URL & URL TLS de PostgreSQL, autorisée depuis le VPS.\\
+AWS\_ENDPOINT\_URL\_S3 & Endpoint du stockage objet S3 existant.\\
+AWS\_ACCESS\_KEY\_ID & Identifiant d'accès S3.\\
+AWS\_SECRET\_ACCESS\_KEY & Secret S3; ne pas le partager.\\
+AWS\_REGION, AWS\_BUCKET\_NAME & Région et bucket existants.\\
+JWT\_SECRET & Secret aléatoire unique, d'au moins 32 caractères.\\
+RAG\_API\_KEY & Secret aléatoire distinct, partagé seulement par backend et RAG.\\
+GOOGLE\_CLIENT\_IDS & Client(s) OAuth acceptés par le backend.\\
+GOOGLE\_CLIENT\_SECRET & Secret du client web si le flux l'utilise; sinon laisser vide.\\
+SEED\_ADMIN\_EMAIL & Adresse de l'administrateur attendu par la configuration.\\
+SEED\_ADMIN\_PASSWORD & Mot de passe fort réservé à un éventuel seed.\\
+GOOGLE\_API\_KEY & Clé Google AI pour embeddings et génération Google.\\
+LLM\_MODEL & Modèle de génération réellement accessible dans le compte.\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\texttt{SEED\_ADMIN\_EMAIL} et \texttt{SEED\_ADMIN\_PASSWORD} sont obligatoires pour démarrer le backend, mais aucun utilisateur n'est créé automatiquement. Le seed ne doit être lancé que si la base doit réellement recevoir les données initiales. Lors d'un seed, le courriel doit correspondre à un domaine d'établissement présent dans les données seedées et le mot de passe doit comporter au moins 12 caractères.
+
+L'e-mail sortant est désactivé par défaut. Pour l'activer, renseignez tous les champs \texttt{SMTP\_*}, \texttt{SMTP\_FROM} et \texttt{FRONTEND\_URL}, puis utilisez les commandes Compose avec \texttt{-f docker-compose.smtp.yml} données à l'étape 9. Ne configurez pas seulement une partie des variables SMTP.
+
+\section{Étape 8 -- Vérifier la configuration avant de démarrer}
+
+Depuis \chemin{/opt/closeia/api-gateway/deployment}, exécutez :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/api-gateway/deployment
+sudo docker compose config --quiet
+\end{lstlisting}
+
+Si votre compte est autorisé à lancer Docker sans \texttt{sudo}, retirez ce préfixe. Si Compose signale une variable obligatoire manquante, corrigez le fichier \texttt{.env} avant toute construction.
+
+Vérifiez que les ports sont libres :
+
+\begin{lstlisting}[language=bash]
+sudo ss -lntup | grep -E ':(80|443)[[:space:]]'
+\end{lstlisting}
+
+La commande ne doit pas montrer un autre proxy qui occupe les ports requis. Vérifiez également une dernière fois que le DNS pointe vers le VPS et que les migrations SQL RAG sont prêtes.
+
+\section{Étape 9 -- Construire et démarrer CloseIA}
+
+\subsection{Construire les images}
+
+La première construction télécharge les images de base et compile les cinq services. Elle peut durer plusieurs minutes et consommer temporairement du CPU, de la mémoire et de la bande passante :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/api-gateway/deployment
+sudo docker compose build
+\end{lstlisting}
+
+Si la construction échoue, arrêtez-vous au premier message d'erreur, puis consultez la section \ref{sec:depannage}. Ne démarrez pas une pile construite avec une image manquante.
+
+\subsection{Démarrer les conteneurs}
+
+\begin{lstlisting}[language=bash]
+sudo docker compose up -d
+sudo docker compose ps
+sudo docker compose logs --tail=100
+\end{lstlisting}
+
+L'application peut prendre quelques minutes à démarrer, notamment pendant l'enregistrement Eureka et la connexion à la base. Surveillez les statuts :
+
+\begin{lstlisting}[language=bash]
+sudo docker compose ps
+sudo docker compose logs -f --tail=100 eureka backend rag gateway frontend caddy
+\end{lstlisting}
+
+Quittez le suivi des journaux avec \texttt{Ctrl+C}; cela n'arrête pas les conteneurs. Les états \texttt{Up} ou \texttt{healthy} sont attendus. Un conteneur en boucle \texttt{Restarting} doit être diagnostiqué dans ses journaux avant de poursuivre.
+
+\section{Étape 10 -- Appliquer les migrations backend}
+
+Les migrations TypeORM ne sont pas lancées automatiquement au démarrage. Après que les conteneurs sont démarrés et que la base est joignable, lancez :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/api-gateway/deployment
+sudo docker compose run --rm backend npm run migration:run:prod
+\end{lstlisting}
+
+La sortie doit indiquer que les migrations disponibles ont été appliquées, ou qu'il n'y en a aucune à appliquer. Si une migration échoue :
+
+\begin{enumerate}
+  \item conservez la sortie complète de l'erreur;
+  \item ne relancez pas la même migration en boucle;
+  \item vérifiez la base ciblée et prenez une sauvegarde;
+  \item corrigez la cause avant une nouvelle tentative.
+\end{enumerate}
+
+Ne lancez le seed qu'en cas de première installation qui en a besoin :
+
+\begin{lstlisting}[language=bash]
+sudo docker compose run --rm backend npm run seed:prod
+\end{lstlisting}
+
+Le seed peut créer les établissements et l'administrateur selon les données initiales du projet. Ne l'utilisez pas comme méthode de réinitialisation de mot de passe sur une base existante sans comprendre l'effet de \texttt{SEED\_ADMIN\_RESET\_PASSWORD}.
+
+\section{Étape 11 -- Vérifier HTTPS, le site et l'API}
+
+\subsection{Vérifier la résolution et TLS}
+
+\begin{lstlisting}[language=bash]
+getent ahostsv4 closeia.online
+getent ahostsv4 www.closeia.online
+curl -I https://closeia.online
+\end{lstlisting}
+
+Caddy demande et renouvelle automatiquement les certificats lorsque le domaine résout vers le VPS et que les accès réseau sont possibles. L'obtention initiale peut prendre un court délai.
+
+\subsection{Vérifier le frontend et le backend}
+
+Depuis le VPS ou un autre poste :
+
+\begin{lstlisting}[language=bash]
+curl -fsS https://closeia.online/api/health
+\end{lstlisting}
+
+Une réponse JSON signalant \texttt{status: ok} et \texttt{database: up} confirme que la route publique atteint le backend et que PostgreSQL répond.
+
+Ouvrez ensuite \url{https://closeia.online} dans un navigateur. Vérifiez :
+\begin{itemize}
+  \item que la page de connexion Angular s'affiche sans erreur;
+  \item que les routes de navigation Angular fonctionnent après actualisation;
+  \item que les requêtes API sont servies sous le même domaine et non sous \texttt{localhost};
+  \item que la connexion utilisateur fonctionne;
+  \item que l'administration et la consultation des signalements sont visibles selon les rôles existants.
+\end{itemize}
+
+\subsection{Vérifier le RAG}
+
+Après la migration pgvector, envoyez un document de test, attendez la fin de son ingestion, puis posez une question dont la réponse figure dans ce document. Confirmez que :
+\begin{itemize}
+  \item le document est accepté et consultable;
+  \item les réponses arrivent et affichent les sources attendues;
+  \item le modèle indiqué correspond au modèle configuré;
+  \item une erreur de quota Google est visible dans les journaux et n'est pas confondue avec un problème Docker.
+\end{itemize}
+
+\section{Étape 12 -- Configurer et reconstruire l'application mobile}
+
+L'application mobile n'est pas servie par Docker. Son profil EAS actuel contient encore une URL ngrok et le profil de production contient une valeur qui doit être remplacée pour le client OAuth web. Corrigez ces paramètres avant de générer un binaire :
+
+\begin{center}
+\chemin{/opt/closeia/closeai-MobileFrontEnd/eas.json}
+\end{center}
+
+Dans les profils \texttt{preview} et \texttt{production}, réglez :
+
+\begin{lstlisting}
+"EXPO_PUBLIC_API_URL": "https://closeia.online/api",
+"EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "VOTRE_CLIENT_OAUTH_WEB_VALIDE"
+\end{lstlisting}
+
+Utilisez le client ID web réellement configuré dans Google Cloud Console, pas le texte de remplacement présent actuellement dans le profil de production. L'URL et le client ID sont des valeurs publiques d'application; les secrets de service ne doivent pas être ajoutés à \texttt{eas.json}.
+
+Dans Google Cloud Console, vérifiez également la configuration OAuth Android associée à l'identifiant d'application et à l'empreinte de signature du profil EAS. Si le profil de production signe avec une empreinte différente de preview, chaque identité Android nécessaire doit être enregistrée.
+
+Depuis le dépôt mobile, connectez-vous à EAS puis construisez d'abord un APK de test avec le profil preview :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/closeai-MobileFrontEnd
+npx eas-cli login
+npx eas-cli build --platform android --profile preview
+\end{lstlisting}
+
+Installez cet APK sur un appareil Android et testez la connexion, les espaces/groupes, l'envoi de messages, le streaming de réponse, les références et les pièces jointes selon les fonctions activées. Vérifiez les journaux de l'application si un appel échoue.
+
+Le profil \texttt{production} actuel construit un \textbf{Android App Bundle (AAB)} pour la publication Play Store, et non un APK installable directement. Après validation de preview, lancez :
+
+\begin{lstlisting}[language=bash]
+npx eas-cli build --platform android --profile production
+\end{lstlisting}
+
+Utilisez l'AAB obtenu pour la procédure de publication Google Play. Ne remplacez pas le profil de publication par preview uniquement pour obtenir un APK; conservez les deux usages séparés.
+
+\section{Étape 13 -- Vérifier après redémarrage}
+
+Les conteneurs ont une politique de redémarrage automatique. Après un redémarrage planifié du VPS :
+
+\begin{lstlisting}[language=bash]
+sudo reboot
+\end{lstlisting}
+
+Reconnectez-vous après le redémarrage et vérifiez :
+
+\begin{lstlisting}[language=bash]
+sudo systemctl is-active docker
+cd /opt/closeia/api-gateway/deployment
+sudo docker compose ps
+curl -fsS https://closeia.online/api/health
+\end{lstlisting}
+
+Ne supprimez pas les volumes Docker Caddy : ils conservent les certificats TLS.
+
+\section{Étape 14 -- Sauvegardes et mises à jour}
+
+\subsection{Sauvegardes}
+
+Avant une migration ou une mise à jour importante :
+\begin{itemize}
+  \item sauvegardez PostgreSQL avec l'outil de votre fournisseur;
+  \item vérifiez la politique de sauvegarde/rétention du stockage S3;
+  \item conservez une copie sécurisée du fichier \texttt{.env} hors du dépôt;
+  \item vérifiez que les volumes \texttt{caddy\_data} et \texttt{caddy\_config} restent présents.
+\end{itemize}
+
+\textbf{N'exécutez pas} \texttt{docker compose down -v} pour une mise à jour normale : l'option \texttt{-v} supprime les volumes du projet.
+
+\subsection{Mettre à jour le code}
+
+Après avoir poussé une modification testée dans les branches de déploiement, mettez à jour les cinq clones :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia
+for repo in api-gateway closeia-backend closeia-frontend close-ia-rag eureka-server; do
+  git -C "$repo" pull --ff-only origin feature/hostinger-deployment
+done
+\end{lstlisting}
+
+Puis reconstruisez et redémarrez :
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/api-gateway/deployment
+sudo docker compose config --quiet
+sudo docker compose build
+sudo docker compose up -d
+sudo docker compose ps
+\end{lstlisting}
+
+Si une mise à jour ajoute une migration de base, sauvegardez d'abord la base, démarrez les conteneurs puis appliquez la migration backend manuellement à l'étape 10. Les migrations SQL pgvector ne se rejouent pas à chaque mise à jour.
+
+\section{Dépannage}
+\label{sec:depannage}
+
+\subsection{Commandes de diagnostic}
+
+\begin{lstlisting}[language=bash]
+cd /opt/closeia/api-gateway/deployment
+sudo docker compose ps
+sudo docker compose logs --tail=200 caddy
+sudo docker compose logs --tail=200 frontend
+sudo docker compose logs --tail=200 gateway
+sudo docker compose logs --tail=200 backend
+sudo docker compose logs --tail=200 rag
+sudo docker compose logs --tail=200 eureka
+sudo ss -lntup
+\end{lstlisting}
+
+\begin{center}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.26\linewidth} >{\raggedright\arraybackslash}p{0.62\linewidth}}
+\toprule
+Symptôme & Vérifications\\
+\midrule
+Le domaine ne résout pas & Contrôlez les A \texttt{@}/\texttt{www}, l'AAAA, le TTL et la propagation DNS.\\
+Pas de certificat TLS & Contrôlez DNS, ports TCP 80/443 et journaux Caddy; vérifiez qu'aucun autre proxy n'utilise ces ports.\\
+Erreur 502 / API inaccessible & Vérifiez l'état frontend/gateway, l'enregistrement Eureka et \texttt{docker compose logs}. Les ports doivent rester internes.\\
+Backend unhealthy & Vérifiez l'URL PostgreSQL, les autorisations réseau de Neon et les migrations TypeORM. Testez \texttt{/api/health}.\\
+RAG indisponible & Vérifiez la migration pgvector, le même \texttt{RAG\_API\_KEY} côté backend/RAG, l'URL de base, la clé Google, le nom de modèle et le quota.\\
+Échec d'envoi de courriel & Vérifiez que toutes les variables SMTP et \texttt{FRONTEND\_URL} sont remplies et que l'override Compose SMTP est utilisé.\\
+Mobile toujours sur ngrok & Corrigez \texttt{EXPO\_PUBLIC\_API\_URL} dans le profil EAS utilisé, puis reconstruisez le binaire; un changement du serveur ne modifie pas un APK déjà créé.\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Après toute correction de \texttt{.env}, recréez les services concernés :
+
+\begin{lstlisting}[language=bash]
+sudo docker compose up -d --force-recreate
+\end{lstlisting}
+
+Ne publiez pas les journaux bruts s'ils contiennent des informations personnelles, des jetons ou des URL munies d'identifiants.
+
+\section{Liste finale de contrôle}
+
+\begin{itemize}
+  \checkitem Les cinq branches \texttt{feature/hostinger-deployment} sont poussées et clonées sous \chemin{/opt/closeia}.
+  \checkitem Docker Engine et Compose démarrent après redémarrage du VPS.
+  \checkitem Les enregistrements DNS \texttt{@} et \texttt{www} pointent vers le VPS.
+  \checkitem Le pare-feu laisse passer SSH et le trafic web; les ports internes restent fermés depuis Internet.
+  \checkitem Le fichier \texttt{deployment/.env} est protégé, complet et absent de Git.
+  \checkitem PostgreSQL et S3 acceptent la connexion du VPS.
+  \checkitem Le script SQL pgvector est appliqué et les migrations TypeORM sont exécutées.
+  \checkitem \url{https://closeia.online} sert le frontend avec un certificat valide.
+  \checkitem \url{https://closeia.online/api/health} confirme que la base répond.
+  \checkitem Une connexion web, une requête RAG et les fonctions mobiles essentielles ont été testées.
+  \checkitem L'URL API de preview/production EAS n'est plus l'URL ngrok.
+  \checkitem Les procédures de sauvegarde PostgreSQL et S3 sont connues et testées.
+\end{itemize}
+
+\section*{Fichiers de référence}
+\addcontentsline{toc}{section}{Fichiers de référence}
+
+\begin{itemize}
+  \item Stack Compose : \chemin{/opt/closeia/api-gateway/deployment/docker-compose.yml}.
+  \item Proxy HTTPS : \chemin{/opt/closeia/api-gateway/deployment/Caddyfile}.
+  \item Modèle d'environnement sans secrets : \chemin{/opt/closeia/api-gateway/deployment/.env.example}.
+  \item Configuration EAS mobile : \chemin{/opt/closeia/closeai-MobileFrontEnd/eas.json}.
+\end{itemize}
+
+\section*{Générer le PDF à partir de cette source}
+\addcontentsline{toc}{section}{Générer le PDF à partir de cette source}
+
+Ouvrez ce fichier dans Overleaf ou utilisez une installation LaTeX avec \texttt{pdflatex}. Depuis ce dossier, compilez deux fois pour mettre à jour la table des matières :
+
+\begin{lstlisting}[language=bash]
+pdflatex guide_deploiement_closeia.tex
+pdflatex guide_deploiement_closeia.tex
+\end{lstlisting}
+
+\end{document}

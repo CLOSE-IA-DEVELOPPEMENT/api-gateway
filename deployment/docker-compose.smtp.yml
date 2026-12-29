@@ -1,0 +1,9 @@
+services:
+  backend:
+    environment:
+      SMTP_HOST: ${SMTP_HOST:?SMTP_HOST must be set}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:?SMTP_USER must be set}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?SMTP_PASSWORD must be set}
+      SMTP_FROM: ${SMTP_FROM:?SMTP_FROM must be set}
+      FRONTEND_URL: ${FRONTEND_URL:-https://closeia.online}
