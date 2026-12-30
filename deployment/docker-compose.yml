@@ -92,6 +92,8 @@ services:
       AWS_REGION: ${AWS_REGION:?AWS_REGION must be set}
       AWS_BUCKET_NAME: ${AWS_BUCKET_NAME:?AWS_BUCKET_NAME must be set}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      # Signe le journal d'audit : ne plus jamais changer cette valeur.
+      AUDIT_SECRET: ${AUDIT_SECRET:?AUDIT_SECRET must be set}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
       JWT_REMEMBER_EXPIRES_IN: ${JWT_REMEMBER_EXPIRES_IN:-7d}
       GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:?GOOGLE_CLIENT_IDS must be set}
