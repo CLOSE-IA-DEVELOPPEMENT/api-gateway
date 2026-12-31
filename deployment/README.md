@@ -106,6 +106,16 @@ docker compose run --rm backend npm run migration:run:prod
 
 Ne lancez `npm run seed:prod` que sur une base qui doit réellement recevoir les données initiales. Le seed crée les établissements et l'administrateur à partir de `SEED_ADMIN_EMAIL`/`SEED_ADMIN_PASSWORD`; vérifiez d'abord que le domaine de cet email figure dans les domaines d'établissement seedés.
 
+## Antivirus des documents importés
+
+Il est désactivé tant que `CLAMAV_HOST` est vide. Pour l'activer (environ 1,5 à 3 Go de mémoire) :
+
+1. dans `.env`, mettre `COMPOSE_PROFILES=antivirus`, puis lancer `docker compose up -d --no-deps clamav` ;
+2. attendre que `docker compose ps clamav` affiche `healthy` (le premier démarrage télécharge les signatures) ;
+3. dans `.env`, mettre `CLAMAV_HOST=clamav`, puis lancer `docker compose up -d --no-build --no-deps backend`.
+
+Une fois activé, un import est refusé si l'antivirus ne répond pas. Pour le désactiver, vider `CLAMAV_HOST` et relancer la commande de l'étape 3.
+
 ## Mise à jour et sauvegarde
 
 Après avoir poussé les modifications nécessaires sur chaque branche, mettez à jour les cinq clones, puis reconstruisez et redémarrez :

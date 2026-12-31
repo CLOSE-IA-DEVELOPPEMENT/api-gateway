@@ -106,6 +106,9 @@ services:
       EUREKA_INSTANCE_HOST: backend
       RAG_URL: http://rag:8000
       RAG_API_KEY: ${RAG_API_KEY:?RAG_API_KEY must be set}
+      # Vide = antivirus désactivé. Mettre « clamav » une fois le service clamav prêt (voir README).
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
     expose:
       - "3000"
     depends_on:
@@ -165,6 +168,22 @@ services:
           cpus: "1.25"
           memory: 3G
 
+  # Antivirus des documents importés. Ne démarre que si COMPOSE_PROFILES=antivirus est dans .env.
+  clamav:
+    image: clamav/clamav:stable
+    profiles: ["antivirus"]
+    restart: unless-stopped
+    volumes:
+      - clamav_db:/var/lib/clamav
+    expose:
+      - "3310"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 3G
+
 volumes:
   caddy_data:
   caddy_config:
+  clamav_db:
